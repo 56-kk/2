@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>交互式粒子消息分享器</title>
+    <!-- 引入 Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Three.js 库用于粒子效果 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        /* 设置Inter字体作为默认 */
+        body { font-family: 'Inter', sans-serif; }
+        /* 确保Canvas全屏且在最顶层 */
+        #particleCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+        }
+        /* 主内容容器，确保在 Canvas 之上 */
+        #app-container {
+            position: relative;
+            z-index: 20;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white">
+
+    <!-- 粒子效果 Canvas 容器，只在结果页面显示 -->
+    <div id="particleCanvas" style="display: none;"></div>
+
+    <!-- 应用主内容容器 -->
+    <div id="app-container" class="w-full">
+        <!-- 页面内容将由 JavaScript 渲染到此 -->
+    </div>
+
+    <script>
+        // --- 全局变量 ---
+        const appContainer = document.getElementById('app-container');
+        const particleCanvas = document.getElementById('particleCanvas');
+        let initialMessage = ''; // 存储通过 URL 接收到的初始消息
+        let scene, camera, renderer, particles, particleCount;
+
+        // --- 路由和状态管理 ---
+
+        /**
+         * 解析 URL 查询参数
+         */
+        function parseQuery() {
+            const params = new URLSearchParams(window.location.search);
+            initialMessage = params.get('message') || '';
+            renderApp();
+        }
+
+        /**
+         * 渲染应用程序的当前状态
+         */
+        function renderApp() {
+            appContainer.innerHTML = '';
+            particleCanvas.style.display = 'none';
+            stopParticles(); // 确保切换页面时停止动画
+
+            if (window.location.hash.startsWith('#display')) {
+                // 状态 3: 显示结果页和粒子效果
+                const displayText = decodeURIComponent(window.location.hash.split('=')[1] || '消息被清空了 :(');
+                renderResultPage(displayText);
+            } else if (initialMessage) {
+                // 状态 2: 输入回复页
+                renderInputPage(decodeURIComponent(initialMessage));
+            } else {
+                // 状态 1: 欢迎页 / 消息发送提示
+                renderWelcomePage();
+            }
+        }
+
+        // --- 状态 1: 欢迎页 (Welcome State) ---
+        function renderWelcomePage() {
+            appContainer.classList.remove('p-4');
+            appContainer.innerHTML = `
+                <div class="p-8 sm:p-10 bg-gray-800 rounded-2xl shadow-xl max-w-lg w-full text-center">
+                    <h2 class="text-3xl font-bold text-indigo-400 mb-4">创建你的秘密分享链接</h2>
+                    <p class="text-gray-400 mb-6">输入你想要发送给朋友的一行话，我们将生成一个神奇的链接。</p>
+                    <input id="linkInput" type="text" placeholder="例如：生日快乐！" 
+                        class="w-full p-3 rounded-lg bg-gray-700 border border-gray-600 text-white placeholder-gray-500 focus:ring-indigo-500 focus:border-indigo-500 transition duration-200">
+                    <button id="generateLinkBtn" 
+                        class="mt-6 w-full py-3 bg-indigo-600 rounded-lg font-semibold shadow-lg hover:bg-indigo-700 transition duration-300">
+                        生成链接并复制
+                    </button>
+                    <!-- 优化 linkOutput 结构，使其更适合展示和手动复制 -->
+                    <div id="linkOutput" class="mt-4 p-3 bg-gray-700 rounded-lg text-sm text-center break-all hidden">
+                        <div id="linkMessage" class="text-yellow-400 mb-2"></div>
+                        <code id="linkText" class="text-xs text-gray-300 select-all cursor-text block"></code>
+                    </div>
+                </div>
+            `;
+            
+            document.getElementById('generateLinkBtn').addEventListener('click', generateLink);
+        }
+
+        function generateLink() {
+            const inputElement = document.getElementById('linkInput');
+            const outputContainer = document.getElementById('linkOutput');
+            const linkMessage = document.getElementById('linkMessage');
+            const linkText = document.getElementById('linkText');
+            
+            const message = inputElement.value.trim();
+
+            if (!message) {
+                inputElement.placeholder = "请输入内容才能生成链接！";
+                inputElement.classList.add('border-red-500');
+                return;
+            }
+
+            // 生成带参数的链接
+            const encodedMessage = encodeURIComponent(message);
+            const link = `${window.location.origin}${window.location.pathname}?message=${encodedMessage}`;
+            
+            linkText.textContent = link;
+            outputContainer.classList.remove('hidden');
+
+            // --- 使用 document.execCommand('copy') 复制到剪贴板以兼容沙箱环境 ---
+            try {
+                const tempInput = document.createElement('textarea');
+                tempInput.value = link;
+                // 将其隐藏并定位，不影响页面布局
+                tempInput.style.position = 'fixed';
+                tempInput.style.top = '-9999px';
+                tempInput.style.left = '-9999px';
+                document.body.appendChild(tempInput);
+                
+                tempInput.focus();
+                tempInput.select();
+                
+                const success = document.execCommand('copy');
+                document.body.removeChild(tempInput);
+                
+                if (!success) throw new Error('Copy command failed');
+                
+                // 成功反馈
+                const btn = document.getElementById('generateLinkBtn');
+                btn.textContent = '已复制！分享给你的朋友吧！';
+                btn.classList.remove('bg-indigo-600');
+                btn.classList.add('bg-green-600');
+                
+                linkMessage.textContent = '链接已成功复制到剪贴板！';
+
+                setTimeout(() => {
+                    btn.textContent = '生成链接并复制';
+                    btn.classList.remove('bg-green-600');
+                    btn.classList.add('bg-indigo-600');
+                    linkMessage.textContent = '';
+                }, 3000);
+
+            } catch (err) {
+                console.error('复制失败 (execCommand):', err);
+                
+                // 降级处理：提示用户手动复制
+                linkMessage.textContent = '⚠️ 自动复制失败。请手动选中下方链接：';
+
+                const btn = document.getElementById('generateLinkBtn');
+                btn.textContent = '复制失败，请手动复制';
+                btn.classList.remove('bg-indigo-600');
+                btn.classList.add('bg-red-600');
+                
+                setTimeout(() => {
+                    btn.textContent = '生成链接并复制';
+                    btn.classList.remove('bg-red-600');
+                    btn.classList.add('bg-indigo-600');
+                    linkMessage.textContent = '';
+                }, 3000);
+            }
+        }
+
+
+        // --- 状态 2: 输入回复页 (Input State) ---
+        function renderInputPage(msg) {
+            appContainer.classList.add('p-4');
+            appContainer.innerHTML = `
+                <div class="p-8 sm:p-10 bg-gray-800 rounded-2xl shadow-2xl max-w-xl w-full text-center border-4 border-indigo-500/50">
+                    <h2 class="text-xl sm:text-2xl font-semibold text-gray-300 mb-3">您的朋友说：</h2>
+                    <p class="text-2xl sm:text-3xl font-extrabold text-indigo-400 mb-8 p-3 border-b border-indigo-500/30 break-all">
+                        "${msg}"
+                    </p>
+
+                    <h3 class="text-lg font-medium text-gray-300 mb-3">请输入您想要回复的话：</h3>
+                    <textarea id="replyInput" rows="3" placeholder="在这里输入您的回复..."
+                        class="w-full p-4 rounded-lg bg-gray-700 border border-gray-600 text-white placeholder-gray-500 focus:ring-pink-500 focus:border-pink-500 transition duration-200 resize-none"></textarea>
+                    
+                    <button id="submitBtn" 
+                        class="mt-6 w-full py-3 bg-pink-600 rounded-lg font-semibold text-lg shadow-xl hover:bg-pink-700 transition duration-300 transform hover:scale-105">
+                        确定，查看我的消息！
+                    </button>
+                </div>
+            `;
+            
+            document.getElementById('submitBtn').addEventListener('click', handleSubmit);
+        }
+
+        function handleSubmit() {
+            const inputElement = document.getElementById('replyInput');
+            const reply = inputElement.value.trim();
+
+            if (!reply) {
+                // 使用自定义消息框代替 alert
+                inputElement.placeholder = "回复不能为空！请写点什么...";
+                inputElement.classList.add('border-red-500');
+                return;
+            }
+
+            const encodedReply = encodeURIComponent(reply);
+            // 跳转到结果页面
+            window.location.hash = `#display=${encodedReply}`;
+        }
+
+        // --- 状态 3: 结果页 (Result State) ---
+        function renderResultPage(text) {
+            appContainer.classList.add('p-4');
+            appContainer.innerHTML = `
+                <div class="p-8 sm:p-10 bg-gray-800 rounded-2xl shadow-2xl max-w-xl w-full text-center border-4 border-yellow-400/50 transform rotate-1 transition duration-500">
+                    <h2 class="text-2xl sm:text-3xl font-bold text-yellow-400 mb-4">🎉 您的消息已发送！ 🎉</h2>
+                    <p class="text-4xl sm:text-5xl font-extrabold text-white mb-6 p-4 break-words">
+                        ${text}
+                    </p>
+                    <p class="text-gray-400">背景的粒子效果是您的心意哦！</p>
+                </div>
+            `;
+            particleCanvas.style.display = 'block';
+            initParticles();
+            animateParticles();
+        }
+
+        // --- 粒子效果 (Three.js) ---
+
+        function initParticles() {
+            // 清理旧的渲染器和场景
+            if (renderer) {
+                renderer.dispose();
+                while(particleCanvas.firstChild) {
+                    particleCanvas.removeChild(particleCanvas.firstChild);
+                }
+            }
+
+            // 1. 设置场景
+            scene = new THREE.Scene();
+            
+            // 2. 设置相机
+            const containerWidth = particleCanvas.clientWidth;
+            const containerHeight = particleCanvas.clientHeight;
+            camera = new THREE.PerspectiveCamera(75, containerWidth / containerHeight, 0.1, 1000);
+            camera.position.z = 5;
+
+            // 3. 设置渲染器
+            renderer = new THREE.WebGLRenderer({ alpha: true }); // alpha: true 使背景透明
+            renderer.setSize(containerWidth, containerHeight);
+            particleCanvas.appendChild(renderer.domElement);
+
+            // 4. 创建粒子
+            particleCount = 500;
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const colors = [];
+            const color = new THREE.Color();
+            
+            for (let i = 0; i < particleCount; i++) {
+                // 随机位置
+                positions.push((Math.random() - 0.5) * 10);
+                positions.push((Math.random() - 0.5) * 10);
+                positions.push((Math.random() - 0.5) * 10);
+
+                // 随机颜色 (黄色/粉色系)
+                color.setHSL(Math.random() * 0.1 + 0.8, 1.0, 0.5 + Math.random() * 0.5); 
+                colors.push(color.r, color.g, color.b);
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.05,
+                vertexColors: true, // 使用顶点颜色
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending, // 叠加混合模式
+                sizeAttenuation: true
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            // 5. 监听窗口大小变化
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function onWindowResize() {
+            const containerWidth = particleCanvas.clientWidth;
+            const containerHeight = particleCanvas.clientHeight;
+            camera.aspect = containerWidth / containerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(containerWidth, containerHeight);
+        }
+
+        let animationFrameId;
+
+        function animateParticles() {
+            animationFrameId = requestAnimationFrame(animateParticles);
+
+            // 粒子旋转
+            particles.rotation.y += 0.001;
+            particles.rotation.x += 0.0005;
+
+            // 粒子位置轻微浮动
+            const positions = particles.geometry.attributes.position.array;
+            for (let i = 0; i < particleCount; i++) {
+                // Z 轴轻微移动，模拟深度感
+                positions[i * 3 + 2] += 0.002; 
+                if (positions[i * 3 + 2] > 5) {
+                    positions[i * 3 + 2] = -5; // 重置
+                }
+            }
+            particles.geometry.attributes.position.needsUpdate = true;
+
+            renderer.render(scene, camera);
+        }
+
+        function stopParticles() {
+            if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+        }
+
+        // --- 初始化和事件监听 ---
+
+        window.addEventListener('hashchange', renderApp);
+        window.onload = parseQuery; // 首次加载时检查 URL 参数和哈希
+    </script>
+</body>
+</html>
